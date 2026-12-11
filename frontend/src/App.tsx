@@ -30,23 +30,29 @@ import html2pdf from "html2pdf.js";
 
 export default function App() {
   const [prompt, setPrompt] = useState("");
-  const [targetLanguage, setTargetLanguage] = useState("en");
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [studyMode, setStudyMode] = useState(false);
   const [isFormExpanded, setIsFormExpanded] = useState(true);
 
-  const [selectedAnswers, setSelectedAnswers] = useState<
-    Record<number, string>
-  >({});
-  const [showExplanations, setShowExplanations] = useState<
-    Record<number, boolean>
-  >({});
+  const [languageSelection, setLanguageSelection] = useState<{
+    revision: number;
+    value: string;
+  }>({ revision: 0, value: "en" });
+
+  const [quizInteraction, setQuizInteraction] = useState<{
+    revision: number;
+    selectedAnswers: Record<number, string>;
+    showExplanations: Record<number, boolean>;
+  }>({ revision: 0, selectedAnswers: {}, showExplanations: {} });
 
   const {
     generateArchitecture,
     isGenerating,
     error,
+    warning,
     localizedDocs,
+    currentLanguage,
+    documentRevision,
     estimatedCost,
     costBreakdown,
     quiz,
@@ -89,11 +95,32 @@ export default function App() {
     }
   }, [user, fetchHistory]);
 
+  const targetLanguage =
+    languageSelection.revision === documentRevision
+      ? languageSelection.value
+      : currentLanguage;
+
+  const setTargetLanguage = (value: string) => {
+    setLanguageSelection({ revision: documentRevision, value });
+  };
+
+  const selectedAnswers =
+    quizInteraction.revision === documentRevision
+      ? quizInteraction.selectedAnswers
+      : {};
+  const showExplanations =
+    quizInteraction.revision === documentRevision
+      ? quizInteraction.showExplanations
+      : {};
+
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prompt.trim()) return;
-    setSelectedAnswers({});
-    setShowExplanations({});
+    setQuizInteraction({
+      revision: documentRevision,
+      selectedAnswers: {},
+      showExplanations: {},
+    });
     await generateArchitecture(prompt, targetLanguage, studyMode);
 
     const currentNodes = useAppStore.getState().nodes;
@@ -103,8 +130,18 @@ export default function App() {
   };
 
   const handleAnswerSelect = (questionIndex: number, option: string) => {
-    setSelectedAnswers((prev) => ({ ...prev, [questionIndex]: option }));
-    setShowExplanations((prev) => ({ ...prev, [questionIndex]: true }));
+    setQuizInteraction((prev) => {
+      const baseSelected =
+        prev.revision === documentRevision ? prev.selectedAnswers : {};
+      const baseExplanations =
+        prev.revision === documentRevision ? prev.showExplanations : {};
+
+      return {
+        revision: documentRevision,
+        selectedAnswers: { ...baseSelected, [questionIndex]: option },
+        showExplanations: { ...baseExplanations, [questionIndex]: true },
+      };
+    });
   };
 
   const handleDownloadPDF = () => {
@@ -250,13 +287,20 @@ export default function App() {
                         }}
                         disabled={
                           isTranslating ||
+                          isGenerating ||
+                          isGeneratingMore ||
+                          targetLanguage === currentLanguage ||
                           !localizedDocs ||
                           localizedDocs.includes(
                             "Generated docs will appear here"
                           )
                         }
                         className="flex items-center justify-center px-2.5 bg-purple-600/20 text-purple-400 border border-purple-500/50 rounded-lg hover:bg-purple-600/40 transition-colors disabled:opacity-50"
-                        title="Premium: Translate Docs On-the-Fly"
+                        title={
+                          targetLanguage === currentLanguage
+                            ? "Already in this language"
+                            : "Premium: Translate Docs On-the-Fly"
+                        }
                       >
                         {isTranslating ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -287,7 +331,12 @@ export default function App() {
 
                 <button
                   type="submit"
-                  disabled={isGenerating || !prompt.trim()}
+                  disabled={
+                    isGenerating ||
+                    isTranslating ||
+                    isGeneratingMore ||
+                    !prompt.trim()
+                  }
                   className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-400 text-white font-medium p-2.5 rounded-lg flex items-center justify-center gap-2 transition-colors text-sm"
                 >
                   {isGenerating ? (
@@ -311,12 +360,6 @@ export default function App() {
                   )}
                 </div>
               )}
-
-              {error && (
-                <div className="p-3 bg-red-900/50 border border-red-700 text-red-200 rounded-lg text-sm">
-                  {error}
-                </div>
-              )}
             </div>
           ) : (
             /* UPDATED SLEEK COLLAPSED BUTTON: Maximizes screen space for documentation */
@@ -328,6 +371,18 @@ export default function App() {
                 <Plus className="w-4 h-4 text-blue-400 group-hover:text-blue-300" />
                 <span>Write New Prompt</span>
               </button>
+            </div>
+          )}
+
+          {error && (
+            <div className="mt-3 p-3 bg-red-900/50 border border-red-700 text-red-200 rounded-lg text-sm">
+              {error}
+            </div>
+          )}
+
+          {warning && (
+            <div className="mt-3 p-3 bg-amber-900/40 border border-amber-700 text-amber-200 rounded-lg text-sm">
+              {warning}
             </div>
           )}
         </div>
@@ -490,8 +545,8 @@ export default function App() {
                 {/* Generate More Questions Button */}
                 <div className="mt-6 pt-5 border-t border-slate-700/50 flex justify-center">
                   <button
-                    onClick={() => generateMoreQuestions(targetLanguage)}
-                    disabled={isGeneratingMore}
+                    onClick={() => generateMoreQuestions()}
+                    disabled={isGeneratingMore || isGenerating || isTranslating}
                     className="flex items-center gap-2 px-3 py-2 bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 border border-purple-500/50 rounded-lg text-xs font-medium transition-all disabled:opacity-50"
                   >
                     {isGeneratingMore ? (

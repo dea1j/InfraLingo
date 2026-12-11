@@ -37,15 +37,18 @@ interface AppState {
   edges: Edge[];
   terraformCode: string;
   localizedDocs: string;
+  currentLanguage: string;
+  documentRevision: number;
   estimatedCost: string | null;
   costBreakdown: CostBreakdownItem[];
   quiz: QuizQuestion[];
   isGenerating: boolean;
   error: string | null;
+  warning: string | null;
   
   // Additional Quiz State
   isGeneratingMore: boolean;
-  generateMoreQuestions: (targetLanguage: string) => Promise<void>;
+  generateMoreQuestions: () => Promise<void>;
 
   // Auth State
   user: User | null;
@@ -80,6 +83,18 @@ const savedUser = localStorage.getItem('infralingo_user');
 
 const GUEST_DAILY_LIMIT = 3;
 
+const SUPPORTED_UI_LANGUAGES = new Set([
+  'en', 'es', 'fr', 'de', 'it', 'pt', 'nl', 'ru', 'uk',
+  'ja', 'zh', 'ko', 'hi', 'ar', 'vi', 'tr', 'he', 'sw', 'id'
+]);
+
+const normalizeUiLanguage = (lang?: string | null): string => {
+  if (!lang || typeof lang !== 'string') return 'en';
+  const normalized = lang.trim().replace(/_/g, '-').toLowerCase();
+  if (normalized === 'en-us') return 'en';
+  return SUPPORTED_UI_LANGUAGES.has(normalized) ? normalized : 'en';
+};
+
 const getGuestGenerations = () => {
   const storedData = localStorage.getItem('infralingo_guest_data');
   const today = new Date().toDateString();
@@ -106,11 +121,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   edges: [],
   terraformCode: '// Your Terraform code will appear here...',
   localizedDocs: '# Architecture Documentation\n\nGenerated docs will appear here.',
+  currentLanguage: 'en',
+  documentRevision: 0,
   estimatedCost: null,
   costBreakdown: [],
   quiz: [],
   isGenerating: false,
   error: null,
+  warning: null,
   isGeneratingMore: false,
 
   user: savedUser ? JSON.parse(savedUser) : null,
@@ -124,14 +142,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   isHistoryOpen: false,
 
   generateArchitecture: async (prompt: string, targetLanguage: string, studyMode: boolean) => {
-    const { token, guestGenerations, user } = get();
+    const { token, guestGenerations, user, documentRevision } = get();
 
     if (!user && guestGenerations <= 0) {
       set({ error: "Free generations exhausted. Please sign in to continue." });
       return;
     }
 
-    set({ isGenerating: true, error: null, quiz: [] }); 
+    const revisionAtStart = documentRevision;
+    set({ isGenerating: true, error: null, warning: null, quiz: [] }); 
     
     try {
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
@@ -141,9 +160,26 @@ export const useAppStore = create<AppState>((set, get) => ({
         { headers }
       );
 
-      const { nodes, edges, code, docs, estimatedCost, costBreakdown, quiz } = response.data;
+      if (get().documentRevision !== revisionAtStart) {
+        set({ isGenerating: false });
+        return;
+      }
 
-      const formattedCode = code.replace(/\\n/g, '\n').replace(/\\"/g, '"');
+      const {
+        nodes,
+        edges,
+        code,
+        docs,
+        language,
+        translationWarning,
+        estimatedCost,
+        costBreakdown,
+        quiz
+      } = response.data;
+
+      const formattedCode = (typeof code === 'string' ? code : '')
+        .replace(/\\n/g, '\n')
+        .replace(/\\"/g, '"');
 
       if (!user) {
         const newCount = guestGenerations - 1;
@@ -152,16 +188,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ guestGenerations: newCount });
       }
 
-      set({ 
-        nodes: nodes, 
-        edges: edges, 
+      set((state) => ({ 
+        nodes: Array.isArray(nodes) ? nodes : [], 
+        edges: Array.isArray(edges) ? edges : [], 
         terraformCode: formattedCode,
-        localizedDocs: docs,
+        localizedDocs: typeof docs === 'string' ? docs : state.localizedDocs,
+        currentLanguage: normalizeUiLanguage(language || targetLanguage),
+        documentRevision: state.documentRevision + 1,
         estimatedCost: estimatedCost || null,
         costBreakdown: costBreakdown || [],
-        quiz: quiz || [], 
+        quiz: Array.isArray(quiz) ? quiz : [], 
+        warning: typeof translationWarning === 'string' ? translationWarning : null,
         isGenerating: false 
-      });
+      }));
 
       if (user) {
         get().fetchHistory();
@@ -169,6 +208,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     } catch (error) {
       console.error("API Error:", error);
+      if (get().documentRevision !== revisionAtStart) {
+        set({ isGenerating: false });
+        return;
+      }
       if (axios.isAxiosError(error)) {
         set({ error: error.response?.data?.error || "Failed to generate architecture.", isGenerating: false });
       } else if (error instanceof Error) {
@@ -179,10 +222,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  generateMoreQuestions: async (targetLanguage: string) => {
-    const { terraformCode, quiz, token } = get();
+  generateMoreQuestions: async () => {
+    const { terraformCode, quiz, token, currentLanguage, documentRevision } = get();
     if (!terraformCode || terraformCode.includes('Your Terraform code will appear here')) return;
 
+    const revisionAtStart = documentRevision;
     set({ isGeneratingMore: true, error: null });
     
     try {
@@ -190,17 +234,30 @@ export const useAppStore = create<AppState>((set, get) => ({
       
       const response = await axios.post('/api/generate/quiz', { 
         code: terraformCode, 
-        targetLanguage,
+        targetLanguage: currentLanguage,
         existingQuestions: quiz.map(q => q.question) 
       }, { headers });
 
-      set({ 
-        quiz: [...quiz, ...(response.data.quiz || [])], 
+      if (get().documentRevision !== revisionAtStart) {
+        set({ isGeneratingMore: false });
+        return;
+      }
+
+      const incomingQuiz = Array.isArray(response.data?.quiz) ? response.data.quiz : [];
+      set((state) => ({ 
+        quiz: [...state.quiz, ...incomingQuiz], 
         isGeneratingMore: false 
-      });
+      }));
     } catch (error) {
       console.error("Quiz Generation Error:", error);
-      set({ error: "Failed to generate more questions. Check your connection or quota.", isGeneratingMore: false });
+      if (get().documentRevision !== revisionAtStart) {
+        set({ isGeneratingMore: false });
+        return;
+      }
+      const message = axios.isAxiosError(error)
+        ? error.response?.data?.error || "Failed to generate more questions. Check your connection or quota."
+        : "Failed to generate more questions. Check your connection or quota.";
+      set({ error: message, isGeneratingMore: false });
     }
   },
 
@@ -210,7 +267,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   isTranslating: false,
 
   translateExistingDocs: async (targetLanguage: string) => {
-    const { localizedDocs, quiz, token, user } = get();
+    const { localizedDocs, quiz, token, user, currentLanguage, documentRevision } = get();
 
     if (!user) {
       set({ error: "Premium feature: Please sign in to translate on the fly." });
@@ -219,23 +276,46 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (!localizedDocs || localizedDocs.includes('Generated docs will appear here')) return;
 
-    set({ isTranslating: true, error: null });
+    const normalizedTarget = normalizeUiLanguage(targetLanguage);
+    if (normalizedTarget === currentLanguage) return;
+
+    const revisionAtStart = documentRevision;
+    set({ isTranslating: true, error: null, warning: null });
 
     try {
       const response = await axios.post('/api/generate/translate', { 
         docs: localizedDocs,
         quiz: quiz,
-        targetLanguage 
+        sourceLanguage: currentLanguage,
+        targetLanguage: normalizedTarget 
       }, { headers: { Authorization: `Bearer ${token}` } });
 
-      set({ 
+      if (get().documentRevision !== revisionAtStart) {
+        set({ isTranslating: false });
+        return;
+      }
+
+      if (typeof response.data?.localizedDocs !== 'string' || !response.data.localizedDocs.trim()) {
+        throw new Error("Received invalid translation response.");
+      }
+
+      set((state) => ({ 
         localizedDocs: response.data.localizedDocs,
-        quiz: response.data.quiz || [],
+        quiz: Array.isArray(response.data.quiz) ? response.data.quiz : [],
+        currentLanguage: normalizeUiLanguage(response.data.language || normalizedTarget),
+        documentRevision: state.documentRevision + 1,
         isTranslating: false 
-      });
+      }));
     } catch (error) {
       console.error("Translation API Error:", error);
-      set({ error: "Failed to translate docs. Try again.", isTranslating: false });
+      if (get().documentRevision !== revisionAtStart) {
+        set({ isTranslating: false });
+        return;
+      }
+      const message = axios.isAxiosError(error)
+        ? error.response?.data?.error || "Failed to translate docs. Try again."
+        : "Failed to translate docs. Try again.";
+      set({ error: message, isTranslating: false });
     }
   },
 
@@ -256,16 +336,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadFromHistory: (item) => {
-    set({
+    set((state) => ({
       nodes: item.nodesJson,
       edges: item.edgesJson,
       terraformCode: item.terraformCode,
       localizedDocs: item.readmeLocalized,
+      currentLanguage: normalizeUiLanguage(item.targetLanguage),
+      documentRevision: state.documentRevision + 1,
       estimatedCost: null, 
       costBreakdown: [],
       quiz: item.quizJson || [], 
+      error: null,
+      warning: null,
       isHistoryOpen: false 
-    });
+    }));
   },
 
   login: async (email, password) => {

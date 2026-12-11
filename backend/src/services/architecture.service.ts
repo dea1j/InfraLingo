@@ -19,21 +19,26 @@ export class ArchitectureService {
 
         console.log(`Calling Gemini (Premium: ${isPremium}, Study Mode: ${studyMode}) for: "${prompt}"`);
 
-        const geminiResult = await GeminiService.generateInfrastructure(prompt, targetLanguage, isPremium, studyMode);
+        const geminiResult = await GeminiService.generateInfrastructure(prompt, studyMode);
 
-        console.log(`Translating documentation to: ${targetLanguage}`);
-        const localizedDocs = await LingoService.localizeDocs(geminiResult.docs, targetLanguage);
+        console.log(`Localizing study content to: ${targetLanguage}`);
+        const localization = await LingoService.localizeStudyContent(
+            geminiResult.docs || "",
+            Array.isArray(geminiResult.quiz) ? geminiResult.quiz : [],
+            targetLanguage,
+            "en"
+        );
 
         if (userId) {
             console.log(`Saving to database for user: ${userId}`);
             const newArchitecture = this.architectureRepo.create({
                 originalPrompt: prompt,
-                targetLanguage: targetLanguage,
+                targetLanguage: localization.language,
                 nodesJson: geminiResult.nodes,
                 edgesJson: geminiResult.edges,
                 terraformCode: geminiResult.code,
-                readmeLocalized: localizedDocs,
-                quizJson: geminiResult.quiz,
+                readmeLocalized: localization.localizedDocs,
+                quizJson: localization.quiz,
                 user: { id: userId }
             });
             await this.architectureRepo.save(newArchitecture);
@@ -45,10 +50,14 @@ export class ArchitectureService {
             nodes: geminiResult.nodes,
             edges: geminiResult.edges,
             code: geminiResult.code,
-            docs: localizedDocs,
+            docs: localization.localizedDocs,
+            language: localization.language,
+            ...(localization.translationWarning
+                ? { translationWarning: localization.translationWarning }
+                : {}),
             estimatedCost: geminiResult.estimatedCost,
             costBreakdown: geminiResult.costBreakdown,
-            quiz: geminiResult.quiz
+            quiz: localization.quiz
         };
     }
 }
